@@ -1,0 +1,11 @@
+{
+  "start_time": "2026-08-08T20:38:33.425339+00:00",
+  "duration_seconds": 3.2,
+  "pages_discovered": 60,
+  "valid_records": 60,
+  "invalid_records": 0,
+  "failed_pages": 1,
+  "failed_urls": [
+    "https://books.toscrape.com/catalogue/this-book-does-not-exist_9999/index.html"
+  ]
+}

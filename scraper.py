@@ -4,6 +4,7 @@ import time
 import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
+from datetime import datetime, timezone
 
 BASE_URL = "https://books.toscrape.com/catalogue/page-1.html"
 CACHE_DIR = "cache"
@@ -33,6 +34,7 @@ def fetch_page(url: str) -> str:
 
     print(f"FETCHING: {url}")
     response = requests.get(url, headers=HEADERS, timeout=TIMEOUT)
+    response.encoding = "utf-8"
     time.sleep(DELAY_SECONDS) #politeness delay - only applied to real network hits.
 
     if response.status_code != 200:
@@ -42,9 +44,6 @@ def fetch_page(url: str) -> str:
         f.write(response.text)
 
     return response.text
-
-from bs4 import BeautifulSoup
-from urllib.parse import urljoin
 
 CATALOGUE_START = "https://books.toscrape.com/catalogue/page-1.html"
 MAX_PAGES = 3
@@ -65,10 +64,11 @@ def parse_catalogue_page(html: str, page_url: str) -> tuple[list[str], str | Non
 
     return book_urls, next_url
 
-def discover_book_urls() -> list[str]:
-    """Walk catalogue pages via the site's own 'next' link, capped at MAX_PAGES."""
+def discover_book_urls() -> list[tuple[str, str]]:
+    """Walk catalogue pages via the site's own 'next' link, capped at MAX_PAGES.
+    Returns (book_url, source_page) pairs so provenance survives."""
     seen = set()
-    ordered_urls = []
+    ordered_pairs = []
     current_url = CATALOGUE_START
     pages_visited = 0
 
@@ -79,13 +79,55 @@ def discover_book_urls() -> list[str]:
         for url in book_urls:
             if url not in seen:
                 seen.add(url)
-                ordered_urls.append(url)
+                ordered_pairs.append((url, current_url))
 
         pages_visited += 1
         current_url = next_url
 
-    return ordered_urls
+    return ordered_pairs
+
+def parse_book_detail(html: str, product_url: str, source_page: str) -> dict:
+    """Extract the 8 raw fields from a single book detail page."""
+    soup = BeautifulSoup(html, "html.parser")
+
+    title = soup.select_one("div.product_main h1").get_text(strip=True)
+
+    price_text = soup.select_one("p.price_color").get_text(strip=True)
+
+    availability_text = soup.select_one("p.availability").get_text(strip=True)
+
+    rating_tag = soup.select_one("p.star-rating")
+    # star-rating class looks like "star-rating Three" — the rating word is the 2nd class
+    rating_text = rating_tag["class"][1] if rating_tag and len(rating_tag["class"]) > 1 else None
+
+    desc_tag = soup.select_one("#product_description ~ p")
+    description = desc_tag.get_text(strip=True) if desc_tag else None
+
+    return {
+        "title": title,
+        "product_url": product_url,
+        "price_text": price_text,
+        "availability_text": availability_text,
+        "rating_text": rating_text,
+        "description": description,
+        "source_page": source_page,
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+def extract_all_books(book_pairs: list[tuple[str, str]]) -> list[dict]:
+    """Fetch and parse every book detail page into a raw record."""
+    records = []
+    for url, source_page in book_pairs:
+        html = fetch_page(url)
+        record = parse_book_detail(html, product_url=url, source_page=source_page)
+        records.append(record)
+    return records
 
 if __name__ == "__main__":
     urls = discover_book_urls()
     print(f"Discovered {len(urls)} unique book URLs across {MAX_PAGES} pages")
+
+    records = extract_all_books(urls)
+    print(f"Extracted {len(records)} raw records")
+    print(records[0])

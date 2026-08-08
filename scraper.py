@@ -5,6 +5,8 @@ import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 from datetime import datetime, timezone
+import json
+from pydantic import BaseModel, ValidationError
 
 BASE_URL = "https://books.toscrape.com/catalogue/page-1.html"
 CACHE_DIR = "cache"
@@ -16,6 +18,11 @@ HEADERS = {"User-Agent": USER_AGENT}
 
 CATALOGUE_START = "https://books.toscrape.com/catalogue/page-1.html"
 MAX_PAGES = 3
+
+CATALOGUE_START = "https://books.toscrape.com/catalogue/page-1.html"
+MAX_PAGES = 3
+
+OUTPUT_DIR = "output"
 
 def _cache_path(url: str) -> str:
     """Deterministic cache filename for a URL. Same URL -> same file, always."""
@@ -44,10 +51,6 @@ def fetch_page(url: str) -> str:
         f.write(response.text)
 
     return response.text
-
-CATALOGUE_START = "https://books.toscrape.com/catalogue/page-1.html"
-MAX_PAGES = 3
-
 
 def parse_catalogue_page(html: str, page_url: str) -> tuple[list[str], str | None]:
     """Return (book detail URLs on this page, absolute URL of the 'next' page or None)."""
@@ -124,10 +127,62 @@ def extract_all_books(book_pairs: list[tuple[str, str]]) -> list[dict]:
         records.append(record)
     return records
 
+class BookRecord(BaseModel):
+    title: str
+    product_url: str
+    price_text: str
+    price_gbp: float
+    availability_text: str
+    rating_text: str | None
+    description: str | None
+    source_page: str
+    fetched_at: str
+
+
+def normalize_price(price_text: str) -> float:
+    """Strip the currency symbol and whitespace, parse to a float."""
+    cleaned = price_text.replace("£", "").strip()
+    return float(cleaned)  # raises ValueError on anything unparseable — caught by the caller
+
+
+def validate_and_clean(records: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Run every raw record through normalization + schema validation.
+    Returns (valid_records, error_records) — nothing bad reaches books.json."""
+    valid_records = []
+    error_records = []
+
+    for record in records:
+        try:
+            price_gbp = normalize_price(record["price_text"])
+            candidate = {**record, "price_gbp": price_gbp}
+            validated = BookRecord(**candidate)
+            valid_records.append(validated.model_dump())
+        except (ValueError, ValidationError) as e:
+            error_records.append({
+                "product_url": record.get("product_url"),
+                "reason": str(e),
+                "raw_record": record,
+            })
+
+    return valid_records, error_records
+
+
+def write_outputs(valid_records: list[dict], error_records: list[dict]) -> None:
+    os.makedirs(OUTPUT_DIR, exist_ok=True)
+
+    with open(os.path.join(OUTPUT_DIR, "books.json"), "w", encoding="utf-8") as f:
+        json.dump(valid_records, f, indent=2, ensure_ascii=False)
+
+    with open(os.path.join(OUTPUT_DIR, "errors.json"), "w", encoding="utf-8") as f:
+        json.dump(error_records, f, indent=2, ensure_ascii=False)
+
 if __name__ == "__main__":
     urls = discover_book_urls()
     print(f"Discovered {len(urls)} unique book URLs across {MAX_PAGES} pages")
 
     records = extract_all_books(urls)
     print(f"Extracted {len(records)} raw records")
-    print(records[0])
+
+    valid_records, error_records = validate_and_clean(records)
+    write_outputs(valid_records, error_records)
+    print(f"Valid: {len(valid_records)}, Errors: {len(error_records)}")
